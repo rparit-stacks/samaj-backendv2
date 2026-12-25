@@ -56,7 +56,6 @@ public class CommunityService {
     private final UserRepository userRepository;
     private final UserProfileRepository userProfileRepository;
     private final ObjectMapper objectMapper;
-    private final PublicNotificationPublisher notificationPublisher;
 
     public CommunityService(
             CommunityPostRepository postRepository,
@@ -68,8 +67,7 @@ public class CommunityService {
             CommunityPostReportRepository reportRepository,
             UserRepository userRepository,
             UserProfileRepository userProfileRepository,
-            ObjectMapper objectMapper,
-            PublicNotificationPublisher notificationPublisher
+            ObjectMapper objectMapper
     ) {
         this.postRepository = postRepository;
         this.commentRepository = commentRepository;
@@ -81,63 +79,6 @@ public class CommunityService {
         this.userRepository = userRepository;
         this.userProfileRepository = userProfileRepository;
         this.objectMapper = objectMapper;
-        this.notificationPublisher = notificationPublisher;
-    }
-
-    @Transactional(readOnly = true)
-    @Cacheable(
-            cacheNames = RedisCacheConfig.Names.COMMUNITY_POSTS,
-            key = "T(String).valueOf(#page).concat(':').concat(T(String).valueOf(#size)).concat(':')"
-                    + ".concat(#tag == null ? 'all' : #tag).concat(':')"
-                    + ".concat(#authorId == null ? 'all' : #authorId.toString()).concat(':')"
-                    + ".concat(#savedOnly == null ? '0' : T(String).valueOf(#savedOnly)).concat(':')"
-                    + ".concat(#currentUserId == null ? 'anon' : #currentUserId.toString())"
-    )
-    public PageResponse<CommunityPostDto> listPosts(
-            int page,
-            int size,
-            String tag,
-            UUID authorId,
-            Boolean savedOnly,
-            UUID currentUserId
-    ) {
-        if (Boolean.TRUE.equals(savedOnly) && currentUserId == null) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Login required for saved posts");
-        }
-        int p = Math.max(page, 0);
-        int s = Math.min(Math.max(size, 1), 100);
-        Pageable pageable = PageRequest.of(p, s);
-        Page<CommunityPost> pg;
-        if (Boolean.TRUE.equals(savedOnly)) {
-            pg = postRepository.findSavedByUser(currentUserId, pageable);
-        } else if (authorId != null) {
-            pg = postRepository.findByAuthorId(authorId, pageable);
-        } else if (tag != null && !tag.isBlank()) {
-            pg = postRepository.findByTagSlug(tag.trim(), pageable);
-        } else {
-            pg = postRepository.findAllPaged(pageable);
-        }
-        return enrichPage(pg, currentUserId);
-    }
-
-    @CacheEvict(cacheNames = RedisCacheConfig.Names.COMMUNITY_POSTS, allEntries = true)
-    public CommunityPostDto createPost(UUID authorId, CommunityPostCreateRequest body) {
-        var author = userRepository.findById(authorId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
-        CommunityPost post = new CommunityPost();
-        post.setAuthor(author);
-        post.setContent(body.content().trim());
-        post.setLocation(body.location());
-        post.setEmojiCodesJson(writeJsonList(body.emojiCodes()));
-        post.setMentionedUserIdsJson(writeJsonList(body.mentionedUserIds()));
-        Instant now = Instant.now();
-        post.setCreatedAt(now);
-        post.setUpdatedAt(now);
-        applyMedia(post, body.media());
-        post = postRepository.saveAndFlush(post);
-        replaceTagLinks(post, body.tags());
-        notificationPublisher.onCommunityPostCreated(post.getId(), authorId, post.getContent());
-        return loadPostDto(post.getId(), authorId);
     }
 
     public CommunityPostDto updatePost(UUID userId, long postId, CommunityPostPatchRequest body) {
@@ -180,89 +121,6 @@ public class CommunityService {
         postSaveRepository.deleteByPost_Id(postId);
         postTagLinkRepository.deleteByPost_Id(postId);
         postRepository.delete(post);
-    }
-
-    public CommunityPostDto toggleLike(UUID userId, long postId) {
-        CommunityPost post = postRepository.findById(postId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Post not found"));
-        var existing = postLikeRepository.findByPost_IdAndUser_Id(postId, userId);
-        if (existing.isPresent()) {
-            postLikeRepository.delete(existing.get());
-            post.setLikeCount(Math.max(0, post.getLikeCount() - 1));
-        } else {
-            postLikeRepository.save(new PostLike(UUID.randomUUID(), post, userRepository.getReferenceById(userId)));
-            post.setLikeCount(post.getLikeCount() + 1);
-        }
-        post.setUpdatedAt(Instant.now());
-        postRepository.save(post);
-        return loadPostDto(postId, userId);
-    }
-
-    public CommunityPostDto toggleSave(UUID userId, long postId) {
-        CommunityPost post = postRepository.findById(postId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Post not found"));
-        var existing = postSaveRepository.findByPost_IdAndUser_Id(postId, userId);
-        if (existing.isPresent()) {
-            postSaveRepository.delete(existing.get());
-            post.setSaveCount(Math.max(0, post.getSaveCount() - 1));
-        } else {
-            postSaveRepository.save(new PostSave(UUID.randomUUID(), post, userRepository.getReferenceById(userId)));
-            post.setSaveCount(post.getSaveCount() + 1);
-        }
-        post.setUpdatedAt(Instant.now());
-        postRepository.save(post);
-        return loadPostDto(postId, userId);
-    }
-
-    public void trackView(long postId) {
-        CommunityPost post = postRepository.findById(postId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Post not found"));
-        post.setViewCount(post.getViewCount() + 1);
-        post.setUpdatedAt(Instant.now());
-        postRepository.save(post);
-    }
-
-    public void trackShare(long postId) {
-        CommunityPost post = postRepository.findById(postId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Post not found"));
-        post.setShareCount(post.getShareCount() + 1);
-        post.setUpdatedAt(Instant.now());
-        postRepository.save(post);
-    }
-
-    public CommunityCommentDto addComment(UUID userId, long postId, CommentCreateRequest body) {
-        CommunityPost post = postRepository.findById(postId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Post not found"));
-        CommunityComment c = new CommunityComment();
-        c.setPost(post);
-        c.setAuthor(userRepository.getReferenceById(userId));
-        c.setContent(body.content().trim());
-        c.setCreatedAt(Instant.now());
-        commentRepository.save(c);
-        post.setCommentCount(post.getCommentCount() + 1);
-        post.setUpdatedAt(Instant.now());
-        postRepository.save(post);
-        return new CommunityCommentDto(c.getId(), postId, userId.toString(), c.getContent(), iso(c.getCreatedAt()));
-    }
-
-    @Transactional(readOnly = true)
-    public PageResponse<CommunityCommentDto> listComments(long postId, int page, int size) {
-        if (!postRepository.existsById(postId)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Post not found");
-        }
-        int p = Math.max(page, 0);
-        int s = Math.min(Math.max(size, 1), 200);
-        Page<CommunityComment> pg = commentRepository.findByPost_IdOrderByCreatedAtAsc(postId, PageRequest.of(p, s));
-        List<CommunityCommentDto> content = pg.stream()
-                .map(c -> new CommunityCommentDto(
-                        c.getId(),
-                        postId,
-                        c.getAuthor().getId().toString(),
-                        c.getContent(),
-                        iso(c.getCreatedAt())
-                ))
-                .toList();
-        return new PageResponse<>(content, pg.getTotalElements(), pg.getTotalPages(), pg.getNumber(), pg.getSize());
     }
 
     @Transactional(readOnly = true)
@@ -481,15 +339,6 @@ public class CommunityService {
             ));
         }
         return new PageResponse<>(content, pg.getTotalElements(), pg.getTotalPages(), pg.getNumber(), pg.getSize());
-    }
-
-    /**
-     * Single post by id — backs shared/deep-linked post URLs. Posts carry no
-     * moderation flag, so the same rows the feed lists are readable here.
-     */
-    @Transactional(readOnly = true)
-    public CommunityPostDto getPost(long postId, UUID currentUserId) {
-        return loadPostDto(postId, currentUserId);
     }
 
     private CommunityPostDto loadPostDto(long postId, UUID currentUserId) {

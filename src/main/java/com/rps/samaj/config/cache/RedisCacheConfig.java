@@ -175,7 +175,8 @@ public class RedisCacheConfig implements CachingConfigurer {
                 .build();
 
         // If Redis is down, app should still work (just no caching).
-        CompositeCacheManager composite = new CompositeCacheManager(redis);
+        // Circuit breaker: after 3 consecutive Redis failures skip Redis for 60 s (reads miss, writes no-op).
+        CompositeCacheManager composite = new CompositeCacheManager(new CircuitBreakerCacheManager(redis, 3, 60_000L));
         composite.setFallbackToNoOpCache(true);
         return composite;
     }

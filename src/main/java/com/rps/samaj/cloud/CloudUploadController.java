@@ -119,7 +119,8 @@ public class CloudUploadController {
     private CloudDtos.CloudUploadResponse upload(UUID userId, MultipartFile file, String folder) {
         requireUser(userId);
         validateUpload(file);
-        User user = userRepository.findById(userId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        // reference only: the user id comes from the verified token, so skip a database round trip
+        User user = userRepository.getReferenceById(userId);
         String safeName = file.getOriginalFilename() != null ? file.getOriginalFilename().replaceAll("[^a-zA-Z0-9._-]", "_") : "file";
         String objectKey = userId + "/" + UUID.randomUUID() + "_" + safeName;
         try {

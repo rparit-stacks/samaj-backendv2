@@ -43,11 +43,32 @@ public final class CommunityAndFeedDtos {
     ) {
     }
 
-    public record CommunityCommentDto(long id, long postId, String authorUserId, String content, String createdAt) {
+    /** Superset of {@link PageResponse}: same fields plus cursor info for keyset paging. */
+    public record FeedPageResponse<T>(
+            List<T> content,
+            long totalElements,
+            int totalPages,
+            int number,
+            int size,
+            String nextCursor,
+            boolean hasMore
+    ) {
+    }
+
+    public record CommunityCommentDto(
+            long id,
+            long postId,
+            String authorUserId,
+            String content,
+            String createdAt,
+            String authorName,
+            String authorAvatarUrl
+    ) {
     }
 
     public record CommunityPostCreateRequest(
-            @NotBlank String content,
+            /** May be empty when the post has attachments (service enforces content-or-media). */
+            String content,
             String location,
             List<String> emojiCodes,
             List<String> mentionedUserIds,

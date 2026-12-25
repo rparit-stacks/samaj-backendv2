@@ -63,6 +63,7 @@ public class DirectoryService {
         for (DirectoryListRow row : rows) {
             List<DirectoryDtos.DirectoryActionDto> actions = resolveActions(
                     row.getPhone(),
+                    row.getWhatsappNumber(),
                     row.getEmail(),
                     Boolean.TRUE.equals(row.getShowPhone()),
                     row.getActionsJson()
@@ -114,6 +115,7 @@ public class DirectoryService {
         String email = u.getEmail();
         List<DirectoryDtos.DirectoryActionDto> actions = resolveActions(
                 u.getPhone(),
+                p.getWhatsappNumber(),
                 u.getEmail(),
                 us == null || us.isShowPhone(),
                 ds != null ? ds.getActionsJson() : null
@@ -224,6 +226,7 @@ public class DirectoryService {
 
     private List<DirectoryDtos.DirectoryActionDto> resolveActions(
             String phone,
+            String whatsapp,
             String email,
             boolean showPhone,
             String actionsJson
@@ -234,9 +237,14 @@ public class DirectoryService {
         }
         List<DirectoryDtos.DirectoryActionDto> defaults = new ArrayList<>();
         int order = 0;
-        if (showPhone && phone != null && !phone.isBlank()) {
+        boolean hasPhone = phone != null && !phone.isBlank();
+        boolean hasWhatsapp = whatsapp != null && !whatsapp.isBlank();
+        // Same privacy switch as the phone: a member who hides their number also hides their WhatsApp.
+        if (showPhone && hasPhone) {
             defaults.add(new DirectoryDtos.DirectoryActionDto("CALL", "Call", phone, order++));
-            defaults.add(new DirectoryDtos.DirectoryActionDto("WHATSAPP", "WhatsApp", phone, order++));
+        }
+        if (showPhone && (hasWhatsapp || hasPhone)) {
+            defaults.add(new DirectoryDtos.DirectoryActionDto("WHATSAPP", "WhatsApp", hasWhatsapp ? whatsapp : phone, order++));
         }
         if (email != null && !email.isBlank()) {
             defaults.add(new DirectoryDtos.DirectoryActionDto("EMAIL", "Email", email, order++));

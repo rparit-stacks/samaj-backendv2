@@ -2,6 +2,7 @@ package com.rps.samaj.user.web;
 
 import com.rps.samaj.api.dto.UserProfileDtos;
 import com.rps.samaj.user.service.UserProfileApiService;
+import com.rps.samaj.user.service.UserQualificationService;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -22,9 +23,53 @@ import java.util.UUID;
 public class MeUserController {
 
     private final UserProfileApiService userProfileApiService;
+    private final UserQualificationService qualificationService;
 
-    public MeUserController(UserProfileApiService userProfileApiService) {
+    public MeUserController(UserProfileApiService userProfileApiService, UserQualificationService qualificationService) {
         this.userProfileApiService = userProfileApiService;
+        this.qualificationService = qualificationService;
+    }
+
+    @GetMapping("/education")
+    public List<UserProfileDtos.EducationResponse> listEducation(Authentication auth) {
+        return qualificationService.listEducation(requireUser(auth));
+    }
+
+    @PostMapping("/education")
+    public UserProfileDtos.EducationResponse addEducation(Authentication auth, @RequestBody UserProfileDtos.EducationRequest body) {
+        return qualificationService.addEducation(requireUser(auth), body);
+    }
+
+    @PutMapping("/education/{id}")
+    public UserProfileDtos.EducationResponse updateEducation(
+            Authentication auth, @PathVariable("id") UUID id, @RequestBody UserProfileDtos.EducationRequest body) {
+        return qualificationService.updateEducation(requireUser(auth), id, body);
+    }
+
+    @DeleteMapping("/education/{id}")
+    public void deleteEducation(Authentication auth, @PathVariable("id") UUID id) {
+        qualificationService.deleteEducation(requireUser(auth), id);
+    }
+
+    @GetMapping("/exam-interests")
+    public List<UserProfileDtos.ExamInterestResponse> listExamInterests(Authentication auth) {
+        return qualificationService.listExamInterests(requireUser(auth));
+    }
+
+    @PostMapping("/exam-interests")
+    public UserProfileDtos.ExamInterestResponse addExamInterest(Authentication auth, @RequestBody UserProfileDtos.ExamInterestRequest body) {
+        return qualificationService.addExamInterest(requireUser(auth), body);
+    }
+
+    @PutMapping("/exam-interests/{id}")
+    public UserProfileDtos.ExamInterestResponse updateExamInterest(
+            Authentication auth, @PathVariable("id") UUID id, @RequestBody UserProfileDtos.ExamInterestRequest body) {
+        return qualificationService.updateExamInterest(requireUser(auth), id, body);
+    }
+
+    @DeleteMapping("/exam-interests/{id}")
+    public void deleteExamInterest(Authentication auth, @PathVariable("id") UUID id) {
+        qualificationService.deleteExamInterest(requireUser(auth), id);
     }
 
     @GetMapping("/profile")

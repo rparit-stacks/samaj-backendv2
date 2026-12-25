@@ -16,6 +16,7 @@ public interface DirectoryListRow {
     String getCity();
 
     String getPhone();
+    String getWhatsappNumber();
 
     String getEmail();
 

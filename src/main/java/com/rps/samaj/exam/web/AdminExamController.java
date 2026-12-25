@@ -1,6 +1,7 @@
 package com.rps.samaj.exam.web;
 
 import com.rps.samaj.api.dto.ExamDtos;
+import com.rps.samaj.api.dto.ExamDtos.ExamDocumentResponse;
 import com.rps.samaj.api.dto.ExamDtos.ExamResponse;
 import com.rps.samaj.api.dto.ExamDtos.PageResponse;
 import com.rps.samaj.exam.ExamService;
@@ -17,6 +18,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -58,5 +60,31 @@ public class AdminExamController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable UUID id) {
         examService.adminDelete(id);
+    }
+
+    @GetMapping("/{id}/documents")
+    public List<ExamDocumentResponse> listDocuments(@PathVariable UUID id) {
+        return examService.adminListDocuments(id);
+    }
+
+    @PostMapping("/{id}/documents")
+    @ResponseStatus(HttpStatus.CREATED)
+    public ExamDocumentResponse addDocument(@PathVariable UUID id, @Valid @RequestBody ExamDtos.ExamDocumentCreateRequest body) {
+        return examService.adminAddDocument(id, body);
+    }
+
+    @PutMapping("/{id}/documents/{docId}")
+    public ExamDocumentResponse renameDocument(
+            @PathVariable UUID id,
+            @PathVariable UUID docId,
+            @Valid @RequestBody ExamDtos.ExamDocumentUpdateRequest body
+    ) {
+        return examService.adminRenameDocument(id, docId, body);
+    }
+
+    @DeleteMapping("/{id}/documents/{docId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteDocument(@PathVariable UUID id, @PathVariable UUID docId) {
+        examService.adminDeleteDocument(id, docId);
     }
 }

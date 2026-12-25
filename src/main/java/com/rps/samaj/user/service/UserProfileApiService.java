@@ -102,17 +102,44 @@ public class UserProfileApiService {
         if (patch.bio() != null) {
             p.setBio(patch.bio());
         }
+        // Blank string clears the image; null leaves it unchanged.
         if (patch.avatarUrl() != null) {
-            p.setAvatarUrl(patch.avatarUrl());
+            p.setAvatarUrl(patch.avatarUrl().isBlank() ? null : patch.avatarUrl().trim());
         }
         if (patch.coverImageUrl() != null) {
-            p.setCoverImageUrl(patch.coverImageUrl());
+            p.setCoverImageUrl(patch.coverImageUrl().isBlank() ? null : patch.coverImageUrl().trim());
         }
         if (patch.bloodGroup() != null) {
             p.setBloodGroup(patch.bloodGroup());
         }
+        if (patch.phone() != null) {
+            String phone = normalizeContactNumber(patch.phone(), "Contact number");
+            if (phone != null) {
+                userRepository.findByPhone(phone).filter(u -> !u.getId().equals(userId)).ifPresent(u -> {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "This contact number is already used by another account");
+                });
+            }
+            user.setPhone(phone);
+            userRepository.save(user);
+        }
+        if (patch.whatsappNumber() != null) {
+            p.setWhatsappNumber(normalizeContactNumber(patch.whatsappNumber(), "WhatsApp number"));
+        }
         userProfileRepository.save(p);
         return toUserProfileResponse(user, p);
+    }
+
+    /** Digits with an optional leading +, 10 to 15 digits; blank means "clear". */
+    private static String normalizeContactNumber(String raw, String label) {
+        String t = raw.replaceAll("[\\s()-]", "");
+        if (t.isEmpty()) {
+            return null;
+        }
+        if (!t.matches("\\+?\\d{10,15}")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    label + " must be 10 to 15 digits (optional leading +)");
+        }
+        return t;
     }
 
     @Transactional(readOnly = true)
@@ -520,7 +547,8 @@ public class UserProfileApiService {
                 user.getEmail(),
                 user.getPhone(),
                 p.getBloodGroup(),
-                user.getStatus().name()
+                user.getStatus().name(),
+                p.getWhatsappNumber()
         );
     }
 

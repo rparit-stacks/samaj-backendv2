@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rps.samaj.api.dto.ExamDtos;
+import com.rps.samaj.api.dto.ExamDtos.ExamDocumentResponse;
 import com.rps.samaj.api.dto.ExamDtos.ExamResponse;
 import com.rps.samaj.api.dto.ExamDtos.MessageResponse;
 import com.rps.samaj.api.dto.ExamDtos.PageResponse;
@@ -20,6 +21,8 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.HashSet;
+import java.util.Map;
+import java.util.Locale;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -36,6 +39,9 @@ public class ExamService {
     private final UserRepository userRepository;
     private final ObjectMapper objectMapper;
     private final ExamPaperValidator examPaperValidator;
+    private final ExamDocumentRepository examDocumentRepository;
+
+    private static final int MAX_DOCUMENTS_PER_EXAM = 10;
 
     public ExamService(
             ExamRepository examRepository,
@@ -43,8 +49,10 @@ public class ExamService {
             ExamAlertRepository examAlertRepository,
             UserRepository userRepository,
             ObjectMapper objectMapper,
-            ExamPaperValidator examPaperValidator
+            ExamPaperValidator examPaperValidator,
+            ExamDocumentRepository examDocumentRepository
     ) {
+        this.examDocumentRepository = examDocumentRepository;
         this.examRepository = examRepository;
         this.examSavedRepository = examSavedRepository;
         this.examAlertRepository = examAlertRepository;
@@ -69,8 +77,9 @@ public class ExamService {
         int p = Math.max(page, 0);
         int s = Math.min(Math.max(size, 1), 100);
         Page<ExamSaved> pg = examSavedRepository.findByUser_IdOrderByExam_CreatedAtDesc(userId, PageRequest.of(p, s));
+        Map<UUID, List<ExamDocumentResponse>> docs = documentsFor(pg.stream().map(es -> es.getExam().getId()).toList());
         List<ExamResponse> content = pg.stream()
-                .map(es -> toDto(es.getExam(), userId, true, alertEnabled(userId, es.getExam().getId()), false))
+                .map(es -> toDto(es.getExam(), userId, true, alertEnabled(userId, es.getExam().getId()), false, docs))
                 .toList();
         return new PageResponse<>(content, pg.getTotalElements(), pg.getTotalPages(), pg.getNumber(), pg.getSize());
     }
@@ -80,8 +89,9 @@ public class ExamService {
         int p = Math.max(page, 0);
         int s = Math.min(Math.max(size, 1), 100);
         Page<ExamAlert> pg = examAlertRepository.findByUser_IdOrderByExam_CreatedAtDesc(userId, PageRequest.of(p, s));
+        Map<UUID, List<ExamDocumentResponse>> docs = documentsFor(pg.stream().map(ea -> ea.getExam().getId()).toList());
         List<ExamResponse> content = pg.stream()
-                .map(ea -> toDto(ea.getExam(), userId, true, true, false))
+                .map(ea -> toDto(ea.getExam(), userId, true, true, false, docs))
                 .toList();
         return new PageResponse<>(content, pg.getTotalElements(), pg.getTotalPages(), pg.getNumber(), pg.getSize());
     }
@@ -188,7 +198,59 @@ public class ExamService {
         }
         examSavedRepository.deleteByExam_Id(examId);
         examAlertRepository.deleteByExam_Id(examId);
+        examDocumentRepository.deleteByExamId(examId);
         examRepository.deleteById(examId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ExamDocumentResponse> adminListDocuments(UUID examId) {
+        requireExam(examId);
+        return examDocumentRepository.findByExamIdOrderBySortOrderAscCreatedAtAsc(examId).stream()
+                .map(ExamService::toDocDto).toList();
+    }
+
+    public ExamDocumentResponse adminAddDocument(UUID examId, ExamDtos.ExamDocumentCreateRequest body) {
+        requireExam(examId);
+        String url = body.url().trim();
+        String fileName = body.fileName().trim();
+        String title = body.title().trim();
+        if (title.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Title is required");
+        }
+        if (!url.toLowerCase(Locale.ROOT).startsWith("https://")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Document URL must be https");
+        }
+        if (!fileName.toLowerCase(Locale.ROOT).endsWith(".pdf")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Only PDF documents are allowed");
+        }
+        if (body.sizeBytes() != null && body.sizeBytes() < 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid file size");
+        }
+        long count = examDocumentRepository.countByExamId(examId);
+        if (count >= MAX_DOCUMENTS_PER_EXAM) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "An exam can have at most " + MAX_DOCUMENTS_PER_EXAM + " documents");
+        }
+        ExamDocument d = new ExamDocument(UUID.randomUUID(), examId, title, url, fileName, body.sizeBytes(), (int) count);
+        return toDocDto(examDocumentRepository.save(d));
+    }
+
+    public ExamDocumentResponse adminRenameDocument(UUID examId, UUID docId, ExamDtos.ExamDocumentUpdateRequest body) {
+        ExamDocument d = examDocumentRepository.findById(docId)
+                .filter(x -> x.getExamId().equals(examId))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Document not found"));
+        String title = body.title().trim();
+        if (title.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Title is required");
+        }
+        d.setTitle(title);
+        return toDocDto(examDocumentRepository.save(d));
+    }
+
+    public void adminDeleteDocument(UUID examId, UUID docId) {
+        ExamDocument d = examDocumentRepository.findById(docId)
+                .filter(x -> x.getExamId().equals(examId))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Document not found"));
+        examDocumentRepository.delete(d);
     }
 
     private void requireExam(UUID examId) {
@@ -210,13 +272,33 @@ public class ExamService {
             savedIds.addAll(examSavedRepository.findExamIdsSaved(userId, ids));
             alertIds.addAll(examAlertRepository.findExamIdsWithAlert(userId, ids));
         }
+        Map<UUID, List<ExamDocumentResponse>> docs = documentsFor(list.stream().map(Exam::getId).toList());
         List<ExamResponse> content = list.stream()
-                .map(e -> toDto(e, userId, savedIds.contains(e.getId()), alertIds.contains(e.getId()), false))
+                .map(e -> toDto(e, userId, savedIds.contains(e.getId()), alertIds.contains(e.getId()), false, docs))
                 .toList();
         return new PageResponse<>(content, pg.getTotalElements(), pg.getTotalPages(), pg.getNumber(), pg.getSize());
     }
 
     private ExamResponse toDto(Exam e, UUID userId, boolean saved, boolean alertEnabled, boolean includePaper) {
+        return toDto(e, userId, saved, alertEnabled, includePaper, documentsFor(List.of(e.getId())));
+    }
+
+    private Map<UUID, List<ExamDocumentResponse>> documentsFor(List<UUID> examIds) {
+        if (examIds.isEmpty()) {
+            return Map.of();
+        }
+        return examDocumentRepository.findByExamIdInOrderBySortOrderAscCreatedAtAsc(examIds).stream()
+                .collect(java.util.stream.Collectors.groupingBy(ExamDocument::getExamId,
+                        java.util.stream.Collectors.mapping(ExamService::toDocDto, java.util.stream.Collectors.toList())));
+    }
+
+    private static ExamDocumentResponse toDocDto(ExamDocument d) {
+        return new ExamDocumentResponse(d.getId().toString(), d.getTitle(), d.getFileUrl(), d.getFileName(), d.getSizeBytes());
+    }
+
+    private ExamResponse toDto(Exam e, UUID userId, boolean saved, boolean alertEnabled, boolean includePaper,
+                               Map<UUID, List<ExamDocumentResponse>> docsByExam) {
+        List<ExamDocumentResponse> docs = docsByExam.getOrDefault(e.getId(), List.of());
         return new ExamResponse(
                 e.getId().toString(),
                 e.getTitle(),
@@ -232,7 +314,9 @@ public class ExamService {
                 alertEnabled,
                 iso(e.getCreatedAt()),
                 iso(e.getUpdatedAt()),
-                includePaper ? readPaperJson(e.getPaperJson()) : null
+                includePaper ? readPaperJson(e.getPaperJson()) : null,
+                docs,
+                docs.size()
         );
     }
 

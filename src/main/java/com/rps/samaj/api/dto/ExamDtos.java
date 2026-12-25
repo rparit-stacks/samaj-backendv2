@@ -2,6 +2,7 @@ package com.rps.samaj.api.dto;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import java.util.List;
 
 public final class ExamDtos {
@@ -27,8 +28,24 @@ public final class ExamDtos {
             boolean alertEnabled,
             String createdAt,
             String updatedAt,
-            JsonNode paper
+            JsonNode paper,
+            List<ExamDocumentResponse> documents,
+            int documentCount
     ) {
+    }
+
+    public record ExamDocumentResponse(String id, String title, String url, String fileName, Long sizeBytes) {
+    }
+
+    public record ExamDocumentCreateRequest(
+            @NotBlank @Size(max = 255) String title,
+            @NotBlank @Size(max = 2000) String url,
+            @NotBlank @Size(max = 255) String fileName,
+            Long sizeBytes
+    ) {
+    }
+
+    public record ExamDocumentUpdateRequest(@NotBlank @Size(max = 255) String title) {
     }
 
     public record MessageResponse(String message) {

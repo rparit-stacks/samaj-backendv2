@@ -91,8 +91,34 @@ public class CloudUploadController {
         return java.util.Map.of("message", "Deleted");
     }
 
+    private static final long MAX_IMAGE_BYTES = 15L * 1024 * 1024;
+    private static final long MAX_VIDEO_BYTES = 60L * 1024 * 1024;
+    private static final long MAX_OTHER_BYTES = 25L * 1024 * 1024;
+
+    /** Files are served back from this API's own origin, so anything a browser would run as a page or script is refused. */
+    private static final java.util.Set<String> BLOCKED_EXTENSIONS = java.util.Set.of(
+            "html", "htm", "xhtml", "svg", "js", "mjs", "jsp", "php", "exe", "bat", "cmd", "sh", "jar", "dll", "msi", "apk", "scr");
+
+    static void validateUpload(MultipartFile file) {
+        if (file == null || file.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "File is empty");
+        }
+        String name = file.getOriginalFilename() == null ? "" : file.getOriginalFilename().toLowerCase(java.util.Locale.ROOT);
+        String ext = name.contains(".") ? name.substring(name.lastIndexOf('.') + 1) : "";
+        String type = file.getContentType() == null ? "" : file.getContentType().toLowerCase(java.util.Locale.ROOT);
+        if (BLOCKED_EXTENSIONS.contains(ext) || type.contains("html") || type.contains("javascript") || type.contains("svg")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "This file type is not allowed");
+        }
+        long max = type.startsWith("video/") ? MAX_VIDEO_BYTES : type.startsWith("image/") ? MAX_IMAGE_BYTES : MAX_OTHER_BYTES;
+        if (file.getSize() > max) {
+            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,
+                    "File is too large (max " + (max / (1024 * 1024)) + " MB for this file type)");
+        }
+    }
+
     private CloudDtos.CloudUploadResponse upload(UUID userId, MultipartFile file, String folder) {
         requireUser(userId);
+        validateUpload(file);
         User user = userRepository.findById(userId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         String safeName = file.getOriginalFilename() != null ? file.getOriginalFilename().replaceAll("[^a-zA-Z0-9._-]", "_") : "file";
         String objectKey = userId + "/" + UUID.randomUUID() + "_" + safeName;

@@ -10,11 +10,15 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 
 @Service
 public class CmsBannerService {
+
+    public static final int MAX_BANNERS = 5;
+    private static final String LIMIT_MESSAGE = "You can add at most 5 banners. Delete one first.";
 
     private final CmsMobileBannerRepository bannerRepository;
 
@@ -26,6 +30,8 @@ public class CmsBannerService {
     @Cacheable(cacheNames = RedisCacheConfig.Names.CMS_BANNERS_ALL, key = "'v1'")
     public List<AppConfigDtos.CmsMobileBannerResponse> listAll() {
         return bannerRepository.findAll().stream()
+                .sorted(Comparator.comparingInt(CmsMobileBanner::getDisplayOrder)
+                        .thenComparing(CmsMobileBanner::getCreatedAt))
                 .map(this::toResponse)
                 .toList();
     }
@@ -34,6 +40,7 @@ public class CmsBannerService {
     @Cacheable(cacheNames = RedisCacheConfig.Names.CMS_BANNERS_ACTIVE, key = "'v1'")
     public List<AppConfigDtos.CmsMobileBannerResponse> listActive() {
         return bannerRepository.findByActiveOrderByDisplayOrder(true).stream()
+                .limit(MAX_BANNERS)
                 .map(this::toResponse)
                 .toList();
     }
@@ -47,14 +54,20 @@ public class CmsBannerService {
             AppConfigDtos.CmsMobileBannerCreateRequest req,
             UUID createdByUserId
     ) {
-        validateBannerInput(req.title(), req.imageUrl(), req.redirectType(), req.redirectTarget(), req.displayOrder());
+        if (bannerRepository.count() >= MAX_BANNERS) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, LIMIT_MESSAGE);
+        }
+        String redirectType = (req.redirectType() == null || req.redirectType().isBlank()) ? "INTERNAL" : req.redirectType();
+        String title = req.title() == null ? "" : req.title().trim();
+        String target = req.redirectTarget() == null ? "" : req.redirectTarget().trim();
+        validateBannerInput(title, req.imageUrl(), redirectType, target, req.displayOrder());
 
         CmsMobileBanner banner = new CmsMobileBanner(
                 UUID.randomUUID(),
-                req.title().trim(),
+                title,
                 req.imageUrl().trim(),
-                req.redirectType(),
-                req.redirectTarget().trim(),
+                redirectType,
+                target,
                 req.displayOrder(),
                 createdByUserId
         );
@@ -76,7 +89,7 @@ public class CmsBannerService {
         CmsMobileBanner banner = bannerRepository.findById(bannerId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Banner not found"));
 
-        if (req.title() != null && !req.title().isBlank()) {
+        if (req.title() != null) {
             if (req.title().length() > 255) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Title too long (max 255 characters)");
             }
@@ -94,11 +107,11 @@ public class CmsBannerService {
             }
             banner.setRedirectType(req.redirectType());
         }
-        if (req.redirectTarget() != null && !req.redirectTarget().isBlank()) {
+        if (req.redirectTarget() != null) {
             if (req.redirectTarget().length() > 2000) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Redirect target too long (max 2000 characters)");
             }
-            if (banner.getRedirectType().equals("EXTERNAL") && !isValidUrl(req.redirectTarget())) {
+            if (!req.redirectTarget().isBlank() && banner.getRedirectType().equals("EXTERNAL") && !isValidUrl(req.redirectTarget())) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid external URL format");
             }
             banner.setRedirectTarget(req.redirectTarget().trim());
@@ -110,6 +123,10 @@ public class CmsBannerService {
             banner.setDisplayOrder(req.displayOrder());
         }
         if (req.active() != null) {
+            if (req.active() && !banner.isActive()
+                    && bannerRepository.findByActiveOrderByDisplayOrder(true).size() >= MAX_BANNERS) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, LIMIT_MESSAGE);
+            }
             banner.setActive(req.active());
         }
 
@@ -145,10 +162,7 @@ public class CmsBannerService {
     }
 
     private void validateBannerInput(String title, String imageUrl, String redirectType, String redirectTarget, int displayOrder) {
-        if (title == null || title.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Title required");
-        }
-        if (title.length() > 255) {
+        if (title != null && title.length() > 255) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Title too long (max 255 characters)");
         }
         if (imageUrl == null || imageUrl.isBlank()) {
@@ -160,13 +174,10 @@ public class CmsBannerService {
         if (redirectType == null || (!redirectType.equals("INTERNAL") && !redirectType.equals("EXTERNAL"))) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Redirect type must be INTERNAL or EXTERNAL");
         }
-        if (redirectTarget == null || redirectTarget.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Redirect target required");
-        }
-        if (redirectTarget.length() > 2000) {
+        if (redirectTarget != null && redirectTarget.length() > 2000) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Redirect target too long (max 2000 characters)");
         }
-        if (redirectType.equals("EXTERNAL") && !isValidUrl(redirectTarget)) {
+        if (redirectType.equals("EXTERNAL") && redirectTarget != null && !redirectTarget.isBlank() && !isValidUrl(redirectTarget)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid external URL format");
         }
         if (displayOrder < 0) {

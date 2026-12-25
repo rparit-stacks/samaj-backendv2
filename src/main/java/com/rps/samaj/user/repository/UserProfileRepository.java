@@ -56,6 +56,7 @@ public interface UserProfileRepository extends JpaRepository<UserProfile, UUID> 
                    p.avatarUrl as avatarUrl,
                    p.city as city,
                    u.phone as phone,
+                   p.whatsappNumber as whatsappNumber,
                    u.email as email,
                    s.showPhone as showPhone,
                    ds.actionsJson as actionsJson

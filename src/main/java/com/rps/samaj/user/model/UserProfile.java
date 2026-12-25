@@ -49,6 +49,9 @@ public class UserProfile {
     @Column(name = "blood_group")
     private String bloodGroup;
 
+    @Column(name = "whatsapp_number", length = 32)
+    private String whatsappNumber;
+
     /** Public URL handle (e.g. email local-part); unique, lowercase. */
     @Column(name = "profile_key", nullable = false, unique = true, length = 96)
     private String profileKey;
@@ -122,6 +125,14 @@ public class UserProfile {
 
     public void setBloodGroup(String bloodGroup) {
         this.bloodGroup = bloodGroup;
+    }
+
+    public String getWhatsappNumber() {
+        return whatsappNumber;
+    }
+
+    public void setWhatsappNumber(String whatsappNumber) {
+        this.whatsappNumber = whatsappNumber;
     }
 
     public String getProfileKey() {

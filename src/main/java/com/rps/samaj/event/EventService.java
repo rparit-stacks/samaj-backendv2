@@ -14,6 +14,9 @@ import com.rps.samaj.user.repository.UserRepository;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -21,6 +24,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -34,9 +38,13 @@ import java.util.stream.Collectors;
 public class EventService {
 
     private static final Set<String> RSVP = Set.of("going", "interested", "not_going");
+    private static final int MAX_PHOTOS = 5;
+    private static final String KIND_PHOTO = "PHOTO";
+    private static final String KIND_VIDEO = "VIDEO";
 
     private final EventEntityRepository eventRepository;
     private final EventRsvpRepository rsvpRepository;
+    private final EventMediaRepository mediaRepository;
     private final UserRepository userRepository;
     private final UserProfileRepository profileRepository;
     private final ObjectMapper objectMapper;
@@ -45,6 +53,7 @@ public class EventService {
     public EventService(
             EventEntityRepository eventRepository,
             EventRsvpRepository rsvpRepository,
+            EventMediaRepository mediaRepository,
             UserRepository userRepository,
             UserProfileRepository profileRepository,
             ObjectMapper objectMapper,
@@ -52,6 +61,7 @@ public class EventService {
     ) {
         this.eventRepository = eventRepository;
         this.rsvpRepository = rsvpRepository;
+        this.mediaRepository = mediaRepository;
         this.userRepository = userRepository;
         this.profileRepository = profileRepository;
         this.objectMapper = objectMapper;
@@ -79,8 +89,9 @@ public class EventService {
         Map<Long, CountHolder> counts = loadCounts(ids);
         Map<Long, String> myRsvp = loadMyRsvp(currentUserId, ids);
         Map<UUID, UserProfile> profiles = loadProfiles(rows);
+        Map<Long, List<EventMedia>> media = loadMedia(ids);
         return rows.stream()
-                .map(e -> toItem(e, counts.getOrDefault(e.getId(), emptyCounts()), myRsvp.get(e.getId()), profiles))
+                .map(e -> toItem(e, counts.getOrDefault(e.getId(), emptyCounts()), myRsvp.get(e.getId()), profiles, media.get(e.getId())))
                 .toList();
     }
 
@@ -95,8 +106,9 @@ public class EventService {
         List<Long> ids = rows.stream().map(EventEntity::getId).toList();
         Map<Long, CountHolder> counts = loadCounts(ids);
         Map<UUID, UserProfile> profiles = loadProfiles(rows);
+        Map<Long, List<EventMedia>> media = loadMedia(ids);
         return rows.stream()
-                .map(e -> toItem(e, counts.getOrDefault(e.getId(), emptyCounts()), null, profiles))
+                .map(e -> toItem(e, counts.getOrDefault(e.getId(), emptyCounts()), null, profiles, media.get(e.getId())))
                 .toList();
     }
 
@@ -118,7 +130,7 @@ public class EventService {
                 .map(r -> toAttendee(r))
                 .toList();
         boolean organizer = e.getOrganizer().getId().equals(uid);
-        return toDetail(e, c, my, profiles, goingAvatars, organizer);
+        return toDetail(e, c, my, profiles, goingAvatars, organizer, loadMedia(List.of(id)).get(id), organizer || isAdminCaller());
     }
 
     @Transactional(readOnly = true)
@@ -133,7 +145,7 @@ public class EventService {
                 .limit(24)
                 .map(this::toAttendee)
                 .toList();
-        return toDetail(e, c, null, profiles, goingAvatars, false);
+        return toDetail(e, c, null, profiles, goingAvatars, false, loadMedia(List.of(id)).get(id), true);
     }
 
     @Transactional
@@ -155,13 +167,158 @@ public class EventService {
         e.setTime(trimToNull(body.time()));
         e.setLocation(body.location().trim());
         e.setDescription(trimToNull(body.description()));
-        e.setImageUrl(trimToNull(body.imageUrl()));
+        List<String> photos = body.photos() != null
+                ? validatePhotos(body.photos())
+                : validatePhotos(body.imageUrl() == null || body.imageUrl().isBlank() ? List.of() : List.of(body.imageUrl()));
+        String video = validateVideo(body.videoUrl());
+        e.setImageUrl(photos.isEmpty() ? null : photos.get(0));
         e.setScheduleJson(writeSchedule(body.schedule()));
         e.setCreatedAt(now);
         eventRepository.saveAndFlush(e);
+        saveMedia(e.getId(), photos, video);
         notificationPublisher.onEventCreated(e.getId(), organizerId, e.getTitle());
         Map<UUID, UserProfile> profiles = loadProfiles(List.of(e));
-        return toItem(e, emptyCounts(), null, profiles);
+        return toItem(e, emptyCounts(), null, profiles, loadMedia(List.of(e.getId())).get(e.getId()));
+    }
+
+    /** Edits an existing (published) event. Allowed for admins/moderators and for the event's organizer. RSVPs are untouched. */
+    @Transactional
+    @CacheEvict(cacheNames = {
+            RedisCacheConfig.Names.EVENTS_LIST,
+            RedisCacheConfig.Names.EVENT_DETAIL,
+            RedisCacheConfig.Names.EVENT_ANALYTICS
+    }, allEntries = true)
+    public EventDtos.EventItemResponse update(long id, EventDtos.EventUpdateRequest body) {
+        UUID uid = requireUserId();
+        EventEntity e = eventRepository.findDetailedById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Event not found"));
+        if (!isAdminCaller() && !e.getOrganizer().getId().equals(uid)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only the organizer or an admin can edit this event");
+        }
+        List<String> photos = body.photos() != null ? validatePhotos(body.photos()) : null;
+        String video = body.photos() != null ? validateVideo(body.videoUrl()) : null;
+        e.setTitle(body.title().trim());
+        e.setType(body.type().trim().toLowerCase());
+        e.setDate(body.date());
+        e.setTime(trimToNull(body.time()));
+        e.setLocation(body.location().trim());
+        e.setDescription(trimToNull(body.description()));
+        e.setScheduleJson(writeSchedule(body.schedule()));
+        if (photos != null) {
+            e.setImageUrl(photos.isEmpty() ? null : photos.get(0));
+        }
+        eventRepository.saveAndFlush(e);
+        if (photos != null) {
+            mediaRepository.deleteByEventId(id);
+            mediaRepository.flush();
+            saveMedia(id, photos, video);
+        }
+        CountHolder c = loadCounts(List.of(id)).getOrDefault(id, emptyCounts());
+        Map<Long, String> my = loadMyRsvp(uid, List.of(id));
+        Map<UUID, UserProfile> profiles = loadProfiles(List.of(e));
+        return toItem(e, c, my.get(id), profiles, loadMedia(List.of(id)).get(id));
+    }
+
+    private void saveMedia(long eventId, List<String> photos, String video) {
+        int order = 0;
+        for (String u : photos) {
+            mediaRepository.save(new EventMedia(eventId, KIND_PHOTO, u, order++));
+        }
+        if (video != null) {
+            mediaRepository.save(new EventMedia(eventId, KIND_VIDEO, video, order));
+        }
+    }
+
+    private static List<String> validatePhotos(List<String> raw) {
+        List<String> out = new ArrayList<>();
+        for (String r : raw) {
+            String u = trimToNull(r);
+            if (u == null) {
+                continue;
+            }
+            out.add(requireMediaUrl(u, "Photo"));
+        }
+        if (out.size() > MAX_PHOTOS) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "An event can have at most " + MAX_PHOTOS + " photos");
+        }
+        return out;
+    }
+
+    private static String validateVideo(String raw) {
+        String u = trimToNull(raw);
+        return u == null ? null : requireMediaUrl(u, "Video");
+    }
+
+    private static String requireMediaUrl(String u, String label) {
+        if (u.length() > 2000) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, label + " URL is too long");
+        }
+        try {
+            URI uri = URI.create(u);
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
+            String host = uri.getHost();
+            boolean ok = host != null && ("https".equals(scheme)
+                    || ("http".equals(scheme) && ("localhost".equals(host) || "127.0.0.1".equals(host))));
+            if (!ok) {
+                throw new IllegalArgumentException();
+            }
+        } catch (IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, label + " must be a valid https URL from the upload service");
+        }
+        return u;
+    }
+
+    private static boolean isAdminCaller() {
+        Authentication a = SecurityContextHolder.getContext().getAuthentication();
+        if (a == null) {
+            return false;
+        }
+        for (GrantedAuthority ga : a.getAuthorities()) {
+            String n = ga.getAuthority();
+            if ("ROLE_ADMIN".equals(n) || "ROLE_MODERATOR".equals(n)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Map<Long, List<EventMedia>> loadMedia(List<Long> eventIds) {
+        if (eventIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, List<EventMedia>> m = new HashMap<>();
+        for (EventMedia x : mediaRepository.findByEventIdInOrderByEventIdAscSortOrderAscIdAsc(eventIds)) {
+            m.computeIfAbsent(x.getEventId(), k -> new ArrayList<>()).add(x);
+        }
+        return m;
+    }
+
+    /** Ordered photo URLs; falls back to the legacy single image when no media rows exist. */
+    private static List<String> photosOf(EventEntity e, List<EventMedia> media) {
+        List<String> out = new ArrayList<>();
+        if (media != null) {
+            for (EventMedia x : media) {
+                if (KIND_PHOTO.equals(x.getKind())) {
+                    out.add(x.getUrl());
+                }
+            }
+        }
+        if (out.isEmpty() && (media == null || media.isEmpty()) && e.getImageUrl() != null && !e.getImageUrl().isBlank()) {
+            out.add(e.getImageUrl());
+        }
+        return out;
+    }
+
+    private static String videoOf(List<EventMedia> media) {
+        if (media == null) {
+            return null;
+        }
+        for (EventMedia x : media) {
+            if (KIND_VIDEO.equals(x.getKind())) {
+                return x.getUrl();
+            }
+        }
+        return null;
     }
 
     @Transactional
@@ -191,7 +348,7 @@ public class EventService {
         rsvpRepository.save(r);
         CountHolder c = loadCounts(List.of(eventId)).getOrDefault(eventId, emptyCounts());
         Map<UUID, UserProfile> profiles = loadProfiles(List.of(event));
-        return toItem(event, c, st, profiles);
+        return toItem(event, c, st, profiles, loadMedia(List.of(eventId)).get(eventId));
     }
 
     @Transactional(readOnly = true)
@@ -328,8 +485,10 @@ public class EventService {
             EventEntity e,
             CountHolder c,
             String myRsvp,
-            Map<UUID, UserProfile> profiles
+            Map<UUID, UserProfile> profiles,
+            List<EventMedia> media
     ) {
+        List<String> photos = photosOf(e, media);
         return new EventDtos.EventItemResponse(
                 e.getId(),
                 e.getTitle(),
@@ -338,14 +497,16 @@ public class EventService {
                 e.getTime(),
                 e.getLocation(),
                 e.getDescription(),
-                e.getImageUrl(),
+                photos.isEmpty() ? e.getImageUrl() : photos.get(0),
                 organizerOf(e, profiles),
                 e.getScheduleJson(),
                 c.going,
                 c.interested,
                 c.notGoing,
                 myRsvp,
-                e.getCreatedAt() != null ? e.getCreatedAt().toString() : null
+                e.getCreatedAt() != null ? e.getCreatedAt().toString() : null,
+                photos,
+                videoOf(media)
         );
     }
 
@@ -355,8 +516,11 @@ public class EventService {
             String myRsvp,
             Map<UUID, UserProfile> profiles,
             List<EventDtos.EventAttendeeResponse> goingAvatars,
-            boolean isOrganizer
+            boolean isOrganizer,
+            List<EventMedia> media,
+            boolean canEdit
     ) {
+        List<String> photos = photosOf(e, media);
         return new EventDtos.EventDetailResponse(
                 e.getId(),
                 e.getTitle(),
@@ -365,7 +529,7 @@ public class EventService {
                 e.getTime(),
                 e.getLocation(),
                 e.getDescription(),
-                e.getImageUrl(),
+                photos.isEmpty() ? e.getImageUrl() : photos.get(0),
                 organizerOf(e, profiles),
                 e.getScheduleJson(),
                 parseSchedule(e.getScheduleJson()),
@@ -375,7 +539,10 @@ public class EventService {
                 myRsvp,
                 e.getCreatedAt() != null ? e.getCreatedAt().toString() : null,
                 goingAvatars,
-                isOrganizer
+                isOrganizer,
+                photos,
+                videoOf(media),
+                canEdit
         );
     }
 

@@ -37,7 +37,9 @@ public final class EventDtos {
             long interestedCount,
             long notGoingCount,
             String currentUserRsvpStatus,
-            String createdAt
+            String createdAt,
+            List<String> photos,
+            String videoUrl
     ) {
     }
 
@@ -69,7 +71,10 @@ public final class EventDtos {
             String currentUserRsvpStatus,
             String createdAt,
             List<EventAttendeeResponse> goingAttendees,
-            boolean isOrganizer
+            boolean isOrganizer,
+            List<String> photos,
+            String videoUrl,
+            boolean canEdit
     ) {
     }
 
@@ -94,7 +99,28 @@ public final class EventDtos {
             @Size(max = 2000) String imageUrl,
             String organizerDisplayName,
             String organizerPhotoUrl,
-            List<EventScheduleItem> schedule
+            List<EventScheduleItem> schedule,
+            /** Ordered photo URLs (max 5); first is the cover. When null on create, imageUrl is used as the single photo. */
+            List<String> photos,
+            /** Optional single video URL. */
+            String videoUrl
+    ) {
+    }
+
+    /**
+     * Full-replace edit. photos/videoUrl: if photos is null the existing media is left untouched;
+     * otherwise the photo list and video are replaced.
+     */
+    public record EventUpdateRequest(
+            @NotBlank @Size(max = 500) String title,
+            @NotBlank @Size(max = 64) String type,
+            @NotNull LocalDate date,
+            @Size(max = 32) String time,
+            @NotBlank @Size(max = 500) String location,
+            String description,
+            List<EventScheduleItem> schedule,
+            List<String> photos,
+            String videoUrl
     ) {
     }
 

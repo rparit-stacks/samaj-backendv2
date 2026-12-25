@@ -21,7 +21,8 @@ public final class UserProfileDtos {
             String email,
             String phone,
             String bloodGroup,
-            String status
+            String status,
+            String whatsappNumber
     ) {
     }
 
@@ -104,8 +105,26 @@ public final class UserProfileDtos {
             String bio,
             String avatarUrl,
             String coverImageUrl,
-            String bloodGroup
+            String bloodGroup,
+            String phone,
+            String whatsappNumber
     ) {
+    }
+
+    public record EducationRequest(
+            String level, String degree, String fieldOfStudy, String institution, Integer yearOfPassing, String grade
+    ) {
+    }
+
+    public record EducationResponse(
+            String id, String level, String degree, String fieldOfStudy, String institution, Integer yearOfPassing, String grade
+    ) {
+    }
+
+    public record ExamInterestRequest(String examId, String examName, Integer targetYear, String status) {
+    }
+
+    public record ExamInterestResponse(String id, String examId, String examName, Integer targetYear, String status) {
     }
 
     public record PrivacyPatch(

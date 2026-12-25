@@ -8,6 +8,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -55,6 +56,16 @@ public class EventController {
     ) {
         requireUser(auth);
         return eventService.create(body);
+    }
+
+    @PutMapping("/{id}")
+    public EventDtos.EventItemResponse update(
+            Authentication auth,
+            @PathVariable long id,
+            @Valid @RequestBody EventDtos.EventUpdateRequest body
+    ) {
+        requireUser(auth);
+        return eventService.update(id, body);
     }
 
     @PostMapping("/{id}/rsvp")
